@@ -39,6 +39,11 @@ def accuracy_reward(completions, solution, **kwargs):
 
         rewards.append(reward)
         if os.getenv("DEBUG_MODE") == "true":
+            print(os.getenv("DEBUG_MODE"))
+            print(os.getenv("LOG_PATH"))
+            print(f"------------- {current_time} Accuracy reward: {reward} -------------")
+            print(f"Content: {content}")
+            print(f"Solution: {sol}")
             log_path = os.getenv("LOG_PATH")
             # local_rank = int(os.getenv("LOCAL_RANK", 0))
             with open(log_path, "a") as f:
@@ -52,7 +57,20 @@ def format_reward(completions, **kwargs):
     """Reward function that checks if the completion has a specific format."""
     pattern = r"<answer>.*?</answer>"
     # If you want to improve the thinking process, uncomment the next line and design your strategy.
-    # pattern = r"<think>.*?</think>\s*<answer>.*?</answer>" 
+    # pattern = r"<think>.*?</think>\s*<answer>.*?</answer>"
     completion_contents = [completion[0]["content"] for completion in completions]
     matches = [re.fullmatch(pattern, content, re.DOTALL) for content in completion_contents]
     return [1.0 if match else 0.0 for match in matches]
+
+
+if __name__ == "__main__":
+    # Mock test for accuracy_reward
+    mock_completions = [[{"content": "<answer> on the tree </answer>"}]]
+    mock_solution = ["<answer>D. on the tree</answer>"]
+
+    print("Testing accuracy_reward:")
+    print(f"  Content: {mock_completions[0][0]['content']}")
+    print(f"  Solution: {mock_solution[0]}")
+
+    rewards = accuracy_reward(mock_completions, mock_solution)
+    print(f"  Reward: {rewards[0]}")

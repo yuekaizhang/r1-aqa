@@ -9,8 +9,9 @@ from trl import GRPOConfig
 from trainer.grpo_trainer import GRPOTrainer
 from utils.rewards import accuracy_reward, format_reward
 from dataset.dataset import AudioDataset
+from dataset.hf_dataset import HFAudioDataset
 
-
+import pathlib
 @dataclass
 class DataTrainingArguments:
     """
@@ -23,12 +24,15 @@ class DataTrainingArguments:
     config_path: Optional[str] = field(default=None, metadata={"help": "config path"})
     model_name_or_path : Optional[str] = field(default=None, metadata={"help": "model name or path"})
     out_dir: Optional[str] = field(default=None, metadata={"help": "output dir for model"})
-    data_file: Optional[str] = field(default=None, metadata={"help": "train data file"})
+    data_file: Optional[str] = field(default=None, metadata={"help": "train data file (JSON lines format)"})
+    hf_dataset_path: Optional[str] = field(default=None, metadata={"help": "path to HuggingFace dataset (alternative to data_file)"})
     use_wandb: Optional[str] = field(default="flase", metadata={"help": "whether use wandb to report logs"})
 
     def __post_init__(self):
         if self.config_path is None:
-            raise ValueError("config path should not none")
+            raise ValueError("config path should not be None")
+        if self.data_file is None and self.hf_dataset_path is None:
+            raise ValueError("Either data_file or hf_dataset_path must be provided")
 
 
 def main():
@@ -41,7 +45,14 @@ def main():
     reward_funcs_registry = {"accuracy": accuracy_reward, "format": format_reward}
     reward_funcs = [reward_funcs_registry["accuracy"], reward_funcs_registry["format"]]
 
-    train_dataset = AudioDataset(data_args.data_file)
+    # Load dataset based on provided arguments
+    if data_args.hf_dataset_path is not None:
+        logging.info(f"Loading HuggingFace dataset from: {data_args.hf_dataset_path}")
+        train_dataset = HFAudioDataset(data_args.hf_dataset_path, split="train")
+        eval_dataset = HFAudioDataset(data_args.hf_dataset_path, split="validation")
+    else:
+        logging.info(f"Loading JSON dataset from: {data_args.data_file}")
+        train_dataset = AudioDataset(data_args.data_file)
 
     training_args = GRPOConfig(
         seed=42,
@@ -68,7 +79,9 @@ def main():
         reward_funcs=reward_funcs,
         args=training_args,
         train_dataset=train_dataset,
-        eval_dataset=None)
+        eval_dataset=eval_dataset)
+    # if list(pathlib.Path(data_args.out_dir).glob("checkpoint-*")):
+    #     trainer.train(resume_from_checkpoint=True)
 
     trainer.train()
     trainer.save_model(data_args.out_dir)
