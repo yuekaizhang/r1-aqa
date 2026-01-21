@@ -1,6 +1,6 @@
 #!/bin/bash
 # gijs/avqa-processed
-OUT_DIR=exp/model_hf_new
+OUT_DIR=exp/model_hf
 MODEL_NP=/workspace_yuekai/HF/Qwen2-Audio-7B-Instruct
 HF_DATASET_PATH=/workspace_yuekai/HF/avqa-processed
 

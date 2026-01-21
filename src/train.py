@@ -3,88 +3,136 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import transformers
-from transformers import HfArgumentParser
+from transformers import (
+    AutoProcessor,
+    HfArgumentParser,
+    Qwen2AudioForConditionalGeneration,
+)
+from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled
 from trl import GRPOConfig
+from trl.models import create_reference_model
 
 from trainer.grpo_trainer import GRPOTrainer
 from utils.rewards import accuracy_reward, format_reward
-from dataset.dataset import AudioDataset
 from dataset.hf_dataset import HFAudioDataset
 
-import pathlib
+
 @dataclass
-class DataTrainingArguments:
-    """
-    Arguments pertaining to what data we are going to input our model for training and eval.
-    Using `HfArgumentParser` we can turn this class
-    into argparse arguments to be able to specify them on
-    the command line.
-    """
+class TrainingArguments:
+    """Arguments for GRPO training."""
 
-    config_path: Optional[str] = field(default=None, metadata={"help": "config path"})
-    model_name_or_path : Optional[str] = field(default=None, metadata={"help": "model name or path"})
-    out_dir: Optional[str] = field(default=None, metadata={"help": "output dir for model"})
-    data_file: Optional[str] = field(default=None, metadata={"help": "train data file (JSON lines format)"})
-    hf_dataset_path: Optional[str] = field(default=None, metadata={"help": "path to HuggingFace dataset (alternative to data_file)"})
-    use_wandb: Optional[str] = field(default="flase", metadata={"help": "whether use wandb to report logs"})
-
-    def __post_init__(self):
-        if self.config_path is None:
-            raise ValueError("config path should not be None")
-        if self.data_file is None and self.hf_dataset_path is None:
-            raise ValueError("Either data_file or hf_dataset_path must be provided")
+    config_path: Optional[str] = field(
+        default=None,
+        metadata={"help": "DeepSpeed config path"},
+    )
+    model_name_or_path: Optional[str] = field(
+        default=None,
+        metadata={"help": "Model name or path"},
+    )
+    out_dir: Optional[str] = field(
+        default=None,
+        metadata={"help": "Output directory for model"},
+    )
+    hf_dataset_path: Optional[str] = field(
+        default=None,
+        metadata={"help": "Path to HuggingFace dataset"},
+    )
+    use_wandb: Optional[str] = field(
+        default="false",
+        metadata={"help": "Whether to use wandb for logging"},
+    )
+    remove_unused_columns: Optional[bool] = field(
+        default=False,
+        metadata={"help": "Set to False to keep all columns"},
+    )
 
 
 def main():
-    parser = HfArgumentParser(DataTrainingArguments)
-    data_args = parser.parse_args_into_dataclasses()[0]
+    # ==================== Parse Arguments ====================
+    parser = HfArgumentParser(TrainingArguments)
+    args = parser.parse_args_into_dataclasses()[0]
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     transformers.logging.set_verbosity_info()
-    logging.info(data_args)
+    logging.info(f"Training arguments: {args}")
 
-    reward_funcs_registry = {"accuracy": accuracy_reward, "format": format_reward}
-    reward_funcs = [reward_funcs_registry["accuracy"], reward_funcs_registry["format"]]
+    # ==================== Load Model ====================
+    logging.info(f"Loading model from: {args.model_name_or_path}")
+    model = Qwen2AudioForConditionalGeneration.from_pretrained(args.model_name_or_path)
 
-    # Load dataset based on provided arguments
-    if data_args.hf_dataset_path is not None:
-        logging.info(f"Loading HuggingFace dataset from: {data_args.hf_dataset_path}")
-        train_dataset = HFAudioDataset(data_args.hf_dataset_path, split="train")
-        eval_dataset = HFAudioDataset(data_args.hf_dataset_path, split="validation")
-    else:
-        logging.info(f"Loading JSON dataset from: {data_args.data_file}")
-        train_dataset = AudioDataset(data_args.data_file)
+    # ==================== Load Reference Model ====================
+    logging.info("Creating reference model...")
+    # if is_deepspeed_zero3_enabled():
+    ref_model = Qwen2AudioForConditionalGeneration.from_pretrained(args.model_name_or_path)
+    # else:
+    #     assert False, "DeepSpeed zero3 is not enabled"
+    #     ref_model = create_reference_model(model)
 
-    training_args = GRPOConfig(
+    # ==================== Load Processor ====================
+    logging.info("Loading processor...")
+    processor = AutoProcessor.from_pretrained(args.model_name_or_path)
+
+    # ==================== Setup Training Config ====================
+    max_prompt_length = 512
+
+    training_config = GRPOConfig(
+        output_dir=args.out_dir,
+        deepspeed=args.config_path,
+        # Training
+        per_device_train_batch_size=1,
+        gradient_accumulation_steps=2,
+        num_train_epochs=2,
+        max_steps=1000,
+        # Generation
+        max_prompt_length=max_prompt_length,
+        num_generations=8,
+        temperature=1.0,
+        # Logging & Saving
+        logging_steps=1,
+        save_steps=100,
+        save_only_model=True,
+        report_to="wandb" if args.use_wandb == "true" else [],
+        run_name="AQA-GRPO",
+        # Misc
         seed=42,
         data_seed=42,
-        output_dir=data_args.out_dir, 
-        deepspeed=data_args.config_path, 
-        max_prompt_length=512, 
-        per_device_train_batch_size=1, 
-        gradient_accumulation_steps=2, 
-        logging_steps=1, 
         bf16=True,
-        report_to="wandb" if data_args.use_wandb == "true" else [],
-        gradient_checkpointing=False, 
-        num_train_epochs=2, 
-        max_steps=1000,
-        run_name="AQA-GRPO", 
-        save_steps=100, 
-        save_only_model=True, 
-        temperature=1.0,
-        num_generations=8)
-    
-    trainer = GRPOTrainer(
-        model=data_args.model_name_or_path,
-        reward_funcs=reward_funcs,
-        args=training_args,
-        train_dataset=train_dataset,
-        eval_dataset=eval_dataset)
-    # if list(pathlib.Path(data_args.out_dir).glob("checkpoint-*")):
-    #     trainer.train(resume_from_checkpoint=True)
+        gradient_checkpointing=False,
+    )
 
+    # ==================== Load Dataset ====================
+    logging.info(f"Loading dataset from: {args.hf_dataset_path}")
+    train_dataset = HFAudioDataset(
+        args.hf_dataset_path,
+        processor=processor,
+        split="train",
+        max_prompt_length=max_prompt_length,
+    )
+    eval_dataset = HFAudioDataset(
+        args.hf_dataset_path,
+        processor=processor,
+        split="validation",
+        max_prompt_length=max_prompt_length,
+    )
+
+    # ==================== Setup Reward Functions ====================
+    reward_funcs = [accuracy_reward, format_reward]
+
+    # ==================== Create Trainer ====================
+    trainer = GRPOTrainer(
+        model=model,
+        ref_model=ref_model,
+        processor=processor,
+        reward_funcs=reward_funcs,
+        args=training_config,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        data_collator=train_dataset.collate_fn,
+    )
+
+    # ==================== Train ====================
     trainer.train()
-    trainer.save_model(data_args.out_dir)
+    trainer.save_model(args.out_dir)
 
 
 if __name__ == "__main__":
