@@ -1,4 +1,3 @@
-from .dataset import AudioDataset
-from .hf_dataset import HFAudioDataset
+from .hf_dataset import HFAudioDataset, SFTAudioDataset
 
-__all__ = ["AudioDataset", "HFAudioDataset"]
+__all__ = ["HFAudioDataset", "SFTAudioDataset"]
