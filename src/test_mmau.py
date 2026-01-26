@@ -43,10 +43,10 @@ def _get_audio(wav_path):
 
 def _get_message(obj_dict):
     choice_str = f"Please choose the answer from the following options: {obj_dict['choices']}."
-    question_template = f"{obj_dict['question']} {choice_str} Output the final answer in <answer> </answer>."
+    # question_template = f"{obj_dict['question']} {choice_str} Output the final answer in <answer> </answer>."
     # If you want to improve the thinking process, uncomment the next line and design your strategy.
-    # question_template = f"{obj_dict['question']} {choice_str} Output the thinking process in <think> </think> and final answer in <answer> </answer>."
-    print(question_template)
+    question_template = f"{obj_dict['question']} {choice_str} Output the thinking process in <think> </think> and final answer in <answer> </answer>."
+    # print(question_template)
     message = [
         {
             "role": "user",
@@ -83,6 +83,7 @@ def main():
     
     all_outputs = []
     batch_size = data_args.batch_size
+    # datas = datas[:2]
     for i in tqdm(range(0, len(datas), batch_size)):
         batch_data = datas[i : i + batch_size]
 
@@ -101,13 +102,17 @@ def main():
             text=text, audios=batch_audios, sampling_rate=16000, return_tensors="pt", padding=True
         ).to(audio_model.device)
 
-        generated_ids = audio_model.generate(**inputs, max_new_tokens=256)
+        # generated_ids = audio_model.generate(**inputs, max_new_tokens=256, num_return_sequences=8, do_sample=True, temperature=1.0)
+        # generated_ids = audio_model.generate(**inputs, max_new_tokens=256)
+        generated_ids = audio_model.generate(**inputs, max_new_tokens=4096)
         generated_ids = generated_ids[:, inputs.input_ids.size(1) :]
         response = audio_processor.batch_decode(
             generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )
         all_outputs.extend(response)
         print(f"Processed batch {i//batch_size + 1}/{(len(datas) + batch_size - 1)//batch_size}")
+        print(response, text)
+        # input()
 
     def extract_answer(output_str):
         answer_pattern = r"<answer>(.*?)</answer>"
@@ -115,16 +120,24 @@ def main():
 
         if match:
             return match.group(1)
-        return output_str
+        return ""
+
+    def extract_think(output_str):
+        think_pattern = r"<think>(.*?)</think>"
+        match = re.search(think_pattern, output_str)
+        if match:
+            return match.group(1)
+        return ""
 
     final_output = []
     for input_example, model_output in zip(datas, all_outputs):
         original_output = model_output
         model_answer = extract_answer(original_output).strip()
-
+        model_think = extract_think(original_output).strip()
         # Create a result dictionary for this example
         result = input_example
         result["model_prediction"] = model_answer
+        result["model_think"] = model_think
         final_output.append(result)
 
     # Save results to a JSON file
